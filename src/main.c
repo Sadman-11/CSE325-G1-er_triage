@@ -1,4 +1,3 @@
-
 #include "common.h"
 
 #include <errno.h>
@@ -9,13 +8,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-
 static er_shared_t *g_sh;
 static char   g_shm_name[64];
 static size_t g_shm_size;
 static pid_t  g_child[1 + MAX_DOCTORS + MAX_AMBULANCES];
 static int    g_nchild;
-
 
 static void on_sigint(int sig)
 {
@@ -24,7 +21,6 @@ static void on_sigint(int sig)
     for (int i = 0; i < g_nchild; i++)
         if (g_child[i] > 0) kill(g_child[i], SIGTERM);
 }
-
 
 static void emergency_stop(void)
 {
@@ -40,7 +36,7 @@ static void emergency_stop(void)
     g_sh = NULL;
     const char msg[] = "\ner_triage: interrupted - children stopped, "
                        "IPC objects removed\n";
-    if (write(STDERR_FILENO, msg, sizeof msg - 1) < 0) { /* ignore */ }
+    if (write(STDERR_FILENO, msg, sizeof msg - 1) < 0) { }
     exit(130);
 }
 
@@ -54,7 +50,6 @@ static void set_signal(int sig, void (*handler)(int))
     if (sigaction(sig, &sa, NULL) == -1)
         die("sigaction");
 }
-
 
 static void wait_child(int i)
 {
@@ -96,8 +91,6 @@ static pid_t spawn(int kind, int idx, int pipefd[2])
     g_child[g_nchild++] = pid;
     return pid;
 }
-
-
 
 static void usage(const char *prog)
 {
@@ -211,7 +204,6 @@ static void parse_args(int argc, char **argv, config_t *cfg)
     }
     if (optind < argc) { usage(argv[0]); exit(2); }
 
-
     const char *err = NULL;
     if (cfg->ambulances < 1 || cfg->ambulances > MAX_AMBULANCES) err = "--ambulances out of range (1..32)";
     else if (cfg->doctors < 1 || cfg->doctors > MAX_DOCTORS)     err = "--doctors out of range (1..32)";
@@ -227,7 +219,6 @@ static void parse_args(int argc, char **argv, config_t *cfg)
                                                                  err = "--treat-ms must be >= 0";
     if (err) { fprintf(stderr, "error: %s\n", err); usage(argv[0]); exit(2); }
 
-
     int P = cfg->ambulances, maxq = 1;
     for (int a = 0; a < P; a++) {
         if (cfg->seconds > 0)
@@ -241,12 +232,10 @@ static void parse_args(int argc, char **argv, config_t *cfg)
     cfg->id_stride = maxq;
 }
 
-
 int main(int argc, char **argv)
 {
     config_t cfg;
     parse_args(argc, argv, &cfg);
-
 
     g_sh = ipc_create(&cfg, g_shm_name, sizeof g_shm_name, &g_shm_size);
     g_on_stop = emergency_stop;
@@ -255,7 +244,6 @@ int main(int argc, char **argv)
     set_signal(SIGHUP, on_sigint);
     set_signal(SIGPIPE, SIG_IGN);
 
-
     int pipefd[2];
     if (pipe(pipefd) == -1) die("pipe");
 
@@ -263,7 +251,6 @@ int main(int argc, char **argv)
         vlog("coordinator: mode=%s P=%d D=%d Q=%d shm=%s\n",
              mode_name(cfg.mode), cfg.ambulances, cfg.doctors, cfg.beds,
              g_shm_name);
-
 
     spawn(0, 0, pipefd);
     long long t_start = now_ns();
@@ -276,12 +263,10 @@ int main(int argc, char **argv)
     close(pipefd[1]);
     if (g_stop) emergency_stop();
 
-
     int first_amb = 1 + cfg.doctors;
     for (int i = 0; i < cfg.ambulances; i++)
         wait_child(first_amb + i);
     g_sh->producers_done = 1;
-
 
     long saved_ops = g_sem_ops;
     for (int d = 0; d < cfg.doctors; d++) {
@@ -294,16 +279,13 @@ int main(int argc, char **argv)
     }
     g_sh->coord_sem_ops = g_sem_ops - saved_ops;
 
-
     for (int d = 0; d < cfg.doctors; d++)
         wait_child(1 + d);
     long long t_end = now_ns();
     wait_child(0);
 
-
     double elapsed = (t_end - t_start) / 1e9;
     int failed = report_results(g_sh, elapsed);
-
 
     g_on_stop = NULL;
     ipc_destroy(g_sh, g_shm_name, g_shm_size);

@@ -83,7 +83,6 @@ exits with status 0 when every CHECK passes and 1 otherwise.
 scripts/run_experiments.sh          # E1..E5 + bonus, 5 repeats, ~7–8 min
 scripts/run_experiments.sh 3        # 3 repeats
 EXPS="E1 E4" scripts/run_experiments.sh
-python3 scripts/summarize.py > results/summary.md   # median [min–max] tables
 ```
 
 Writes `results/E1.csv` … `results/E5.csv`, `results/E4_aging.csv` (bonus),
@@ -111,7 +110,7 @@ src/waiting_area.c    the bounded buffer and the four modes
 src/monitor.c         monitor from semaphores (Hoare, signal-and-wait)
 src/ipc.c             create / destroy shared memory and semaphores
 src/stats.c           timing, summary, CHECK lines, CSV
-scripts/              run_experiments.sh, summarize.py
+scripts/              run_experiments.sh
 results/              CSV files from our runs
 report/               report PDF and screenshots (deliverable D2)
 ```

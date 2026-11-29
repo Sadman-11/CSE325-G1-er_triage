@@ -94,8 +94,8 @@ static void sem_admit(er_shared_t *sh, const patient_t *p,
     sem_P(&sh->mutex);                       
     *waiting_after = put_q(sh, qidx(sh, p->severity), *p, c);
     sem_V(&sh->mutex);                     
-    sem_V(&sh->full);                        
-
+    sem_V(&sh->full);
+}
 
 static void sem_next(er_shared_t *sh, patient_t *out, long long *start,
                      wa_counters_t *c)

@@ -117,4 +117,3 @@ fi
 
 rm -f "$LOG"
 echo "done: $(ls "$OUT"/*.csv | tr '\n' ' ')"
-echo "tables: python3 scripts/summarize.py > results/summary.md"
