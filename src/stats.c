@@ -1,6 +1,3 @@
-/*
- * stats.c - timing helpers, summary, CHECK lines, CSV row
- */
 #include "common.h"
 
 #include <errno.h>
@@ -11,13 +8,10 @@
 #include <time.h>
 #include <unistd.h>
 
-/* ------------------------------------------------------------------ */
-/* Time                                                                */
-/* ------------------------------------------------------------------ */
 long long now_ns(void)
 {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);     /* not affected by NTP/date */
+    clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
@@ -26,14 +20,9 @@ void sleep_us(long us)
     if (us <= 0) return;
     struct timespec req = { us / 1000000L, (us % 1000000L) * 1000L };
     while (nanosleep(&req, &req) == -1 && errno == EINTR)
-        ;                                    /* resume after a signal  */
+        ;
 }
 
-/* ------------------------------------------------------------------ */
-/* Output helpers                                                      */
-/* ------------------------------------------------------------------ */
-/* One write() per line, so lines from different processes never mix
- * and never come out in the wrong order because of stdio buffering. */
 void vlog(const char *fmt, ...)
 {
     char buf[256];
@@ -43,10 +32,9 @@ void vlog(const char *fmt, ...)
     va_end(ap);
     if (n < 0) return;
     if ((size_t)n >= sizeof buf) n = (int)sizeof buf - 1;
-    if (write(STDOUT_FILENO, buf, (size_t)n) < 0) { /* ignore */ }
+    (void)write(STDOUT_FILENO, buf, (size_t)n);
 }
 
-/* Send one fixed-size record to the logger (atomic: <= PIPE_BUF). */
 void send_event(int fd, const log_event_t *ev)
 {
     ssize_t w;
@@ -82,7 +70,7 @@ static long count_lines(const char *path)
 static void check_line(int ok, const char *name, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
 
-static int g_failed;                         /* number of FAIL lines    */
+static int g_failed;
 
 static void check_line(int ok, const char *name, const char *fmt, ...)
 {
@@ -95,17 +83,12 @@ static void check_line(int ok, const char *name, const char *fmt, ...)
     if (!ok) g_failed++;
 }
 
-/* ------------------------------------------------------------------ */
-/* Final report: called by the coordinator after every child exited.   */
-/* Returns the number of failed checks.                                */
-/* ------------------------------------------------------------------ */
 int report_results(er_shared_t *sh, double elapsed_s)
 {
     const config_t *cfg = &sh->cfg;
     const char *mname = mode_name(cfg->mode);
     int P = cfg->ambulances, D = cfg->doctors;
 
-    /* ---- add up the per-process statistics ---- */
     long gen[NSEV] = { 0 }, trt[NSEV] = { 0 };
     long long wsum[NSEV] = { 0 }, wmax[NSEV] = { 0 };
     long long busy = 0, blocked = 0;
@@ -143,7 +126,6 @@ int report_results(er_shared_t *sh, double elapsed_s)
     long long wmax_all = wmax[0];
     for (int s = 1; s < NSEV; s++) if (wmax[s] > wmax_all) wmax_all = wmax[s];
 
-    /* ---- exactly-once: every generated id treated exactly once ---- */
     long lost = 0, dup = 0, phantom = 0;
     for (int a = 0; a < P; a++) {
         long ngen = sh->amb[a].generated[0] + sh->amb[a].generated[1] +
@@ -157,7 +139,7 @@ int report_results(er_shared_t *sh, double elapsed_s)
                 if (times == 0) lost++;
                 else if (times > 1) dup += times - 1;
             } else if (times > 0) {
-                phantom += times;            /* id never generated     */
+                phantom += times;
             }
         }
     }
@@ -172,7 +154,6 @@ int report_results(er_shared_t *sh, double elapsed_s)
     double thr  = elapsed_s > 0 ? trt_all / elapsed_s : 0;
     double ops_per_item = trt_all ? (double)sem_ops / trt_all : 0;
 
-    /* ---- F6: summary ---- */
     printf("=== ER triage summary: mode=%s P=%d D=%d Q=%d seed=%u gap=0-%dms"
            " aging=%ldms ===\n", mname, P, D, cfg->beds, cfg->seed,
            cfg->gap_ms, cfg->aging_ms);
@@ -198,7 +179,6 @@ int report_results(er_shared_t *sh, double elapsed_s)
     if (cfg->aging_ms > 0)
         printf("aging promotions    : %ld\n", c.promoted);
 
-    /* ---- self-checks (Section 3.3) ---- */
     g_failed = 0;
     check_line(trt_all == gen_all, "conservation",
                "%s: %ld treated, %ld generated", mname, trt_all, gen_all);
@@ -223,7 +203,6 @@ int report_results(er_shared_t *sh, double elapsed_s)
                c.invalid);
     fflush(stdout);
 
-    /* ---- one CSV row ---- */
     if (cfg->csv_path[0]) {
         struct stat stbuf;
         int need_header = (stat(cfg->csv_path, &stbuf) != 0 ||
