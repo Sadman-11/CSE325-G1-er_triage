@@ -1,14 +1,4 @@
-/*
- * main.c - coordinator process
- *
- *   1. parse the command line
- *   2. create shared memory + semaphores + monitor (ipc_create)
- *   3. create the log pipe, fork the logger, the doctors, the ambulances
- *   4. wait for the ambulances, then send one poison pill per doctor
- *   5. wait for the doctors and the logger
- *   6. print the summary and the CHECK lines, append a CSV row
- *   7. destroy every IPC object (also on Ctrl+C)
- */
+
 #include "common.h"
 
 #include <errno.h>
@@ -19,17 +9,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* ---- state needed by the cleanup path ---- */
+
 static er_shared_t *g_sh;
 static char   g_shm_name[64];
 static size_t g_shm_size;
 static pid_t  g_child[1 + MAX_DOCTORS + MAX_AMBULANCES];
 static int    g_nchild;
 
-/* ------------------------------------------------------------------ */
-/* Ctrl+C handling                                                     */
-/* ------------------------------------------------------------------ */
-/* The handler only does async-signal-safe work: set a flag and kill. */
+
 static void on_sigint(int sig)
 {
     (void)sig;
@@ -38,11 +25,10 @@ static void on_sigint(int sig)
         if (g_child[i] > 0) kill(g_child[i], SIGTERM);
 }
 
-/* Called from normal code (sem_P, wait_child, die) once g_stop is set:
- * reap every child, remove every IPC object, exit. */
+
 static void emergency_stop(void)
 {
-    g_on_stop = NULL;                        /* no recursion            */
+    g_on_stop = NULL;
     for (int i = 0; i < g_nchild; i++) {
         if (g_child[i] <= 0) continue;
         kill(g_child[i], SIGTERM);
@@ -64,12 +50,12 @@ static void set_signal(int sig, void (*handler)(int))
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = handler;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;                         /* no SA_RESTART: blocking */
-    if (sigaction(sig, &sa, NULL) == -1)     /* calls return EINTR      */
+    sa.sa_flags = 0;
+    if (sigaction(sig, &sa, NULL) == -1)
         die("sigaction");
 }
 
-/* Wait for one child; on Ctrl+C go to the cleanup path. */
+
 static void wait_child(int i)
 {
     int status;
@@ -80,41 +66,39 @@ static void wait_child(int i)
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
         fprintf(stderr, "warning: child %d (pid %d) ended abnormally\n",
                 i, (int)g_child[i]);
-    g_child[i] = 0;                          /* reaped: no zombie       */
-    if (g_stop) emergency_stop();            /* Ctrl+C while it ended   */
+    g_child[i] = 0;
+    if (g_stop) emergency_stop();
 }
 
-/* fork() a child that runs role(sh, idx, fd) and then exits. */
 static pid_t spawn(int kind, int idx, int pipefd[2])
 {
-    fflush(stdout);                          /* don't copy stdio buffers */
+    fflush(stdout);
     fflush(stderr);
     pid_t pid = fork();
     if (pid == -1) die("fork");
-    if (pid == 0) {                          /* ---- child ---- */
-        g_on_stop = NULL;                    /* only the parent cleans */
+    if (pid == 0) {
+        g_on_stop = NULL;
         g_sem_ops = 0;
-        set_signal(SIGINT, SIG_DFL);         /* Ctrl+C kills children  */
+        set_signal(SIGINT, SIG_DFL);
         set_signal(SIGTERM, SIG_DFL);
         set_signal(SIGHUP, SIG_DFL);
-        if (kind == 0) {                     /* logger: reads only     */
+        if (kind == 0) {
             close(pipefd[1]);
             logger_main(pipefd[0], g_sh->cfg.log_path);
-        } else {                             /* writers: write only    */
+        } else {
             close(pipefd[0]);
             if (kind == 1) doctor_main(g_sh, idx, pipefd[1]);
             else           ambulance_main(g_sh, idx, pipefd[1]);
             close(pipefd[1]);
         }
-        _exit(0);       /* _exit: no atexit handlers, no stdio flush  */
+        _exit(0);
     }
     g_child[g_nchild++] = pid;
     return pid;
 }
 
-/* ------------------------------------------------------------------ */
-/* Command line                                                        */
-/* ------------------------------------------------------------------ */
+
+
 static void usage(const char *prog)
 {
     fprintf(stderr,
@@ -222,12 +206,12 @@ static void parse_args(int argc, char **argv, config_t *cfg)
         case O_RUN:   cfg->run = atoi(optarg); break;
         case O_VERB:  cfg->verbose = 1; break;
         case O_HELP:  usage(argv[0]); exit(0);
-        default:      usage(argv[0]); exit(2);   /* unknown option */
+        default:      usage(argv[0]); exit(2);
         }
     }
     if (optind < argc) { usage(argv[0]); exit(2); }
 
-    /* ---- validate ---- */
+
     const char *err = NULL;
     if (cfg->ambulances < 1 || cfg->ambulances > MAX_AMBULANCES) err = "--ambulances out of range (1..32)";
     else if (cfg->doctors < 1 || cfg->doctors > MAX_DOCTORS)     err = "--doctors out of range (1..32)";
@@ -243,36 +227,34 @@ static void parse_args(int argc, char **argv, config_t *cfg)
                                                                  err = "--treat-ms must be >= 0";
     if (err) { fprintf(stderr, "error: %s\n", err); usage(argv[0]); exit(2); }
 
-    /* ---- how many patients each ambulance generates ---- */
+
     int P = cfg->ambulances, maxq = 1;
     for (int a = 0; a < P; a++) {
         if (cfg->seconds > 0)
-            cfg->quota[a] = SECONDS_MODE_CAP;        /* stop by time  */
+            cfg->quota[a] = SECONDS_MODE_CAP;
         else if (cfg->items > 0)
             cfg->quota[a] = (int)(cfg->items / P + (a < cfg->items % P));
         else
             cfg->quota[a] = cfg->patients_per_amb;
         if (cfg->quota[a] > maxq) maxq = cfg->quota[a];
     }
-    cfg->id_stride = maxq;                   /* ids never collide      */
+    cfg->id_stride = maxq;
 }
 
-/* ------------------------------------------------------------------ */
+
 int main(int argc, char **argv)
 {
     config_t cfg;
     parse_args(argc, argv, &cfg);
 
-    /* 1. IPC objects - before any fork() */
+
     g_sh = ipc_create(&cfg, g_shm_name, sizeof g_shm_name, &g_shm_size);
-    g_on_stop = emergency_stop;              /* die()/Ctrl+C clean up  */
+    g_on_stop = emergency_stop;
     set_signal(SIGINT, on_sigint);
     set_signal(SIGTERM, on_sigint);
-    set_signal(SIGHUP, on_sigint);           /* terminal closed        */
-    set_signal(SIGPIPE, SIG_IGN);            /* e.g. "| head": a failed
-                                                write must not kill us
-                                                before clean-up (children
-                                                inherit this)           */
+    set_signal(SIGHUP, on_sigint);
+    set_signal(SIGPIPE, SIG_IGN);
+
 
     int pipefd[2];
     if (pipe(pipefd) == -1) die("pipe");
@@ -282,25 +264,25 @@ int main(int argc, char **argv)
              mode_name(cfg.mode), cfg.ambulances, cfg.doctors, cfg.beds,
              g_shm_name);
 
-    /* 2. fork: logger, doctors, ambulances */
-    spawn(0, 0, pipefd);                     /* g_child[0] = logger    */
+
+    spawn(0, 0, pipefd);
     long long t_start = now_ns();
-    g_sh->t0_ns = t_start;                   /* set before the writers */
-    for (int d = 0; d < cfg.doctors; d++)    /* g_child[1..D]          */
+    g_sh->t0_ns = t_start;
+    for (int d = 0; d < cfg.doctors; d++)
         spawn(1, d, pipefd);
-    for (int a = 0; a < cfg.ambulances; a++) /* g_child[D+1..D+P]      */
+    for (int a = 0; a < cfg.ambulances; a++)
         spawn(2, a, pipefd);
-    close(pipefd[0]);                        /* coordinator neither    */
-    close(pipefd[1]);                        /* reads nor writes logs  */
+    close(pipefd[0]);
+    close(pipefd[1]);
     if (g_stop) emergency_stop();
 
-    /* 3. wait until every ambulance has finished */
+
     int first_amb = 1 + cfg.doctors;
     for (int i = 0; i < cfg.ambulances; i++)
         wait_child(first_amb + i);
     g_sh->producers_done = 1;
 
-    /* 4. F4: one poison pill per doctor (behind every real patient) */
+
     long saved_ops = g_sem_ops;
     for (int d = 0; d < cfg.doctors; d++) {
         patient_t pill = { .id = PILL_ID, .severity = 3, .ambulance = -1,
@@ -308,21 +290,21 @@ int main(int argc, char **argv)
         wa_counters_t pc = { 0 };
         int w;
         wa_admit(g_sh, &pill, &pc, &w);
-        g_sh->amb[0].c.cap += pc.cap;        /* count, never lose      */
+        g_sh->amb[0].c.cap += pc.cap;
     }
     g_sh->coord_sem_ops = g_sem_ops - saved_ops;
 
-    /* 5. wait for the doctors, then the logger (EOF after writers end) */
+
     for (int d = 0; d < cfg.doctors; d++)
         wait_child(1 + d);
     long long t_end = now_ns();
     wait_child(0);
 
-    /* 6. results */
+
     double elapsed = (t_end - t_start) / 1e9;
     int failed = report_results(g_sh, elapsed);
 
-    /* 7. clean-up: S5 */
+
     g_on_stop = NULL;
     ipc_destroy(g_sh, g_shm_name, g_shm_size);
     g_sh = NULL;
