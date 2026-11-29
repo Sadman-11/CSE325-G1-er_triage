@@ -92,10 +92,17 @@ if want E5; then
       done
     done
     
-    count() { awk "/==== BEGIN $1 ====/{f=1;next} /==== END $1 ====/{f=0} f && NF" src/waiting_area.c | wc -l; }
+    count() {
+        awk -v fns="$*" '
+            BEGIN { n = split(fns, a, " ") }
+            !f { for (i = 1; i <= n; i++) if ($0 ~ "^static [a-z]+ " a[i] "\\(") f = 1 }
+            f && NF { c++ }
+            f && /^}/ { f = 0 }
+            END { print c + 0 }' src/waiting_area.c
+    }
     {
-        echo "semaphore solution (sem_admit + sem_next):    $(count SEM) lines"
-        echo "monitor procedures (mon_admit + mon_next):    $(count MONITOR) lines"
+        echo "semaphore solution (sem_admit + sem_next):    $(count sem_admit sem_next) lines"
+        echo "monitor procedures (mon_admit + mon_next):    $(count mon_admit mon_next) lines"
         echo "monitor library (src/monitor.c, non-blank):   $(awk 'NF' src/monitor.c | wc -l) lines"
         echo "shared queue helpers used by both are not counted"
     } > "$OUT/E5_loc.txt"

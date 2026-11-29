@@ -1,0 +1,8 @@
+date:   Sun Nov 29 21:46:15 +06 2026
+cpu:    AMD Ryzen 7 5700U with Radeon Graphics
+cores:  16
+ram:    3.6Gi
+os:     Ubuntu 22.04.5 LTS
+kernel: 5.15.167.4-microsoft-standard-WSL2
+gcc:    gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+wsl2:   yes

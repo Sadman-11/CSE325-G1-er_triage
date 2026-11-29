@@ -1,0 +1,4 @@
+semaphore solution (sem_admit + sem_next):    19 lines
+monitor procedures (mon_admit + mon_next):    21 lines
+monitor library (src/monitor.c, non-blank):   51 lines
+shared queue helpers used by both are not counted
