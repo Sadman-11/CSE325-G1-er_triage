@@ -1,23 +1,16 @@
 #!/usr/bin/env bash
-# run_experiments.sh - runs E1..E5 (and the bonus aging run), writes
-# results/E1.csv ... results/E5.csv, results/E4_aging.csv,
-# results/E5_loc.txt, results/machine.txt
-#
-# usage: scripts/run_experiments.sh [REPS]        (default REPS = 5)
-#        EXPS="E1 E3" scripts/run_experiments.sh  (run only some)
 set -u
-cd "$(dirname "$0")/.."                 # repository root
+cd "$(dirname "$0")/.."                 
 
 REPS=${1:-5}
 EXPS=${EXPS:-"E1 E2 E3 E4 E5 BONUS"}
 BIN=./bin/er_triage
 OUT=results
-LOG=/tmp/er_triage_exp_$$.log           # event log of each run (scratch)
+LOG=/tmp/er_triage_exp_$$.log           
 
 make -s >/dev/null || { echo "build failed"; exit 1; }
 mkdir -p "$OUT"
 
-# ---- record the machine (Section 4.1) ---------------------------------
 {
     echo "date:   $(date)"
     echo "cpu:    $(lscpu 2>/dev/null | sed -n 's/^Model name: *//p')"
@@ -30,18 +23,16 @@ mkdir -p "$OUT"
         echo "wsl2:   yes"; else echo "wsl2:   no"; fi
 } > "$OUT/machine.txt"
 
-# one ROW = one run: run EXP CSVFILE PARAM_NAME PARAM_VALUE REP [options]
 run() {
     local exp=$1 csv=$2 pname=$3 pval=$4 rep=$5; shift 5
     $BIN --experiment="$exp" --param-name="$pname" --param-value="$pval" \
          --run="$rep" --seed=$((325 + rep)) --csv="$csv" --log="$LOG" \
          "$@" > /dev/null 2>&1
-    # nosync is expected to fail its checks: never stop the script
+   
 }
 
 want() { [[ " $EXPS " == *" $1 "* ]]; }
 
-# ---- E1: why synchronization? -----------------------------------------
 if want E1; then
     echo "E1: nosync vs sem, P=D in {1,2,4}"
     rm -f "$OUT/E1.csv"
@@ -55,7 +46,6 @@ if want E1; then
     done
 fi
 
-# ---- E2: size of the waiting area -------------------------------------
 if want E2; then
     echo "E2: Q in {1,2,4,8,16,32}, sem and monitor"
     rm -f "$OUT/E2.csv"
@@ -68,7 +58,6 @@ if want E2; then
     done
 fi
 
-# ---- E3: number of doctors --------------------------------------------
 if want E3; then
     echo "E3: D in {1,2,3,4,6}, fixed load"
     rm -f "$OUT/E3.csv"
@@ -79,7 +68,6 @@ if want E3; then
     done
 fi
 
-# ---- E4: FIFO vs priority under load ----------------------------------
 if want E4; then
     echo "E4: sem_fifo / sem / monitor, gap in {0,1,3} ms"
     rm -f "$OUT/E4.csv"
@@ -92,9 +80,6 @@ if want E4; then
     done
 fi
 
-# ---- E5: semaphores vs monitor ----------------------------------------
-# default = default parameters; heavy = heaviest load of E2 (Q=1) with
-# gap 0; stress = heavy with treatment time 0 (only synchronization cost)
 if want E5; then
     echo "E5: sem_fifo / sem / monitor at default, heavy, stress"
     rm -f "$OUT/E5.csv"
@@ -106,7 +91,7 @@ if want E5; then
             --treat-ms=0,0,0 --patients=3000
       done
     done
-    # lines of code of the synchronization part (non-blank lines)
+    
     count() { awk "/==== BEGIN $1 ====/{f=1;next} /==== END $1 ====/{f=0} f && NF" src/waiting_area.c | wc -l; }
     {
         echo "semaphore solution (sem_admit + sem_next):    $(count SEM) lines"
@@ -117,7 +102,6 @@ if want E5; then
     cat "$OUT/E5_loc.txt"
 fi
 
-# ---- Bonus: E4 again with aging ---------------------------------------
 if want BONUS; then
     echo "BONUS: E4 with --aging-ms=20 (sem, monitor)"
     rm -f "$OUT/E4_aging.csv"
