@@ -1,0 +1,13 @@
+\begin{tabular}{lcrrrrr}
+\toprule
+mode & $P{=}D$ & \hd{lost}{(patients)} & \hd{duplicated}{(patients)} & \hd{violations}{(count)} & \hd{elapsed}{(s)} & \hd{throughput}{(patients/s)} \\
+\midrule
+\texttt{nosync} & 1 & \mm{8}{1--10} & \mm{0}{0--0} & \mm{32}{12--62} & \mm{1.435}{1.414--1.482} & \mm{203.6}{199.2--205.5} \\
+\texttt{nosync} & 2 & \mm{29}{21--42} & \mm{0}{0--2} & \mm{135}{123--166} & \mm{1.439}{1.365--1.458} & \mm{398.4}{394.4--411.0} \\
+\texttt{nosync} & 4 & \mm{93}{84--114} & \mm{8}{5--11} & \mm{446}{410--449} & \mm{1.337}{1.297--1.374} & \mm{831.2}{813.4--841.4} \\
+\midrule
+\texttt{sem} & 1 & \mm{0}{0--0} & \mm{0}{0--0} & \mm{0}{0--0} & \mm{1.488}{1.473--1.522} & \mm{201.6}{197.1--203.7} \\
+\texttt{sem} & 2 & \mm{0}{0--0} & \mm{0}{0--0} & \mm{0}{0--0} & \mm{1.483}{1.467--1.512} & \mm{404.5}{396.8--409.0} \\
+\texttt{sem} & 4 & \mm{0}{0--0} & \mm{0}{0--0} & \mm{0}{0--0} & \mm{1.506}{1.489--1.526} & \mm{796.7}{786.5--806.2} \\
+\bottomrule
+\end{tabular}

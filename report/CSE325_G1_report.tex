@@ -1,0 +1,786 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.1cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage[section]{placeins}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\setlist{nosep,leftmargin=*}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt plus 1pt}
+\emergencystretch=2em
+
+\newcommand{\TODO}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+\newcommand{\mm}[2]{\begin{tabular}[t]{@{}r@{}}#1\\[-2pt]{\scriptsize\color{black!65}#2}\end{tabular}}
+\newcommand{\hd}[2]{\begin{tabular}[b]{@{}r@{}}#1\\#2\end{tabular}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+% \screenshot{number}{file name}{caption}
+% Shows the PNG from screenshots/ if it exists, otherwise a red placeholder box.
+\newcommand{\screenshot}[3]{%
+  \begin{figure}[htbp]\centering
+  \IfFileExists{screenshots/#2}%
+    {\includegraphics[width=0.9\linewidth,height=15cm,keepaspectratio]{screenshots/#2}}%
+    {\fbox{\parbox[c][6.5cm][c]{0.9\linewidth}{\centering
+       \TODO{Screenshot #1}\\[4pt] Save your terminal capture as\\
+       \texttt{screenshots/\detokenize{#2}}}}}%
+  \par\vspace{4pt}{\small\textbf{Screenshot #1:} #3}
+  \end{figure}}
+
+% let large screenshots share pages with text instead of leaving gaps
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.9}
+\renewcommand{\textfraction}{0.05}
+\renewcommand{\floatpagefraction}{0.75}
+\setcounter{topnumber}{3}
+\setcounter{totalnumber}{4}
+
+\input{members}
+
+\begin{document}
+
+% ---------------------------------------------------------------- Title page
+\begin{titlepage}
+\centering
+\vspace*{1.5cm}
+{\Large East West University\par}
+{\large Department of Computer Science and Engineering\par}
+\vspace{1.6cm}
+{\large CSE325 --- Operating Systems, Fall 2026\par}
+\vspace{0.4cm}
+{\large Group Project 1 --- \textbf{Group 1}\par}
+\vspace{1.2cm}
+{\huge\bfseries Emergency Room Triage\par}
+\vspace{0.3cm}
+{\Large A multi-producer, multi-consumer bounded buffer with priorities\par}
+\vspace{1.8cm}
+\begin{tabular}{lll}
+\toprule
+Member & Student ID & GitHub username \\
+\midrule
+\nameA & \idA & \code{Sadman-11} \\
+\nameB & \idB & \code{mushfiqrimel} \\
+\nameC & \idC & \code{watchknight} \\
+\nameD & \idD & \code{hasanaabir-ewo} \\
+\bottomrule
+\end{tabular}
+
+\vspace{1.5cm}
+Submitted to: Dr.\ Mohammad Rifat Ahmmad Rashid, Associate Professor, Dept.\ of CSE
+
+\vspace{0.8cm}
+Repository: \url{https://github.com/Sadman-11/CSE325-G1-er_triage}
+
+\vfill
+{\large \reportdate\par}
+\end{titlepage}
+
+% ---------------------------------------------------------------- 1
+\section{Abstract}
+An emergency room has $Q$ waiting beds, $P$ ambulances that bring patients and
+$D$ doctors who must treat critical patients first. We built it in C as separate
+Linux processes sharing POSIX shared memory, with a pipe to a logger. The
+waiting area is a multi-producer, multi-consumer bounded buffer with three
+priority queues, synchronized once with semaphores and once with a Hoare monitor
+built from semaphores. Without synchronization, runs with four ambulances and
+four doctors lost a median of 93 of 1200 patients. Both synchronized versions
+passed every check in all recorded runs. Doctors, not beds, limited throughput:
+raising $Q$ from 1 to 32 left it near 400 patients/s while the average wait grew
+from 7.9 to 81.8~ms. Priority cut the average critical wait from 25.2 to 8.2~ms,
+at the cost of minor patients. Four doctors kept every critical wait under 10~ms.
+The monitor's throughput was about 4\% below the semaphore version's at default
+load, and 3.2 times lower under a synchronization-bound stress load.
+
+% ---------------------------------------------------------------- 2
+\section{Introduction}
+Ambulances arrive at a public hospital all day, each delivering one patient at a
+time. A triage nurse gives every patient a severity: 1 (critical), 2 (urgent) or
+3 (minor). Patients wait in a room with only $Q$ beds. When the room is full the
+ambulance waits at the door; when it is empty a free doctor rests. A free doctor
+always takes a critical patient before an urgent one and an urgent one before a
+minor one, in arrival order within one severity. Every admission and treatment
+is written to an audit log. The hospital wants to know how many beds and doctors
+it needs so that critical patients almost never wait, and whether minor patients
+are forgotten on a busy night.
+
+In operating-system terms this is the classic \textbf{bounded-buffer
+(producer--consumer) problem} with several producers, several consumers and a
+\textbf{priority rule on the consumer side}.
+
+\begin{table}[H]\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}p{4.6cm}>{\raggedright\arraybackslash}X}
+\toprule
+In the scenario & OS concept & In our code \\
+\midrule
+Waiting area with $Q$ beds & Bounded buffer in shared memory & \code{er\_shared\_t.q[3][]} \\
+Ambulance / doctor & Producer / consumer process & \code{ambulance.c}, \code{doctor.c} \\
+Ambulance waiting at the door & Producer blocked on a full buffer & \code{empty} / \code{not\_full} \\
+Doctor resting & Consumer blocked on an empty buffer & \code{full} / \code{not\_empty} \\
+Only one person rearranges beds & Critical section, mutual exclusion & \code{mutex} / monitor entry \\
+Critical patient first & Priority scheduling of buffer items & \code{best\_queue()} \\
+Minor patient never seen & Starvation & aging, \code{age\_minor()} \\
+Audit log & Pipe with many writers, one reader & \code{send\_event()}, \code{logger.c} \\
+Shift ends, doctors go home & Poison-pill termination & \code{PILL\_ID} in \code{main.c} \\
+Night audit of the records & Invariant checking & \code{CHECK} lines, \code{stats.c} \\
+\bottomrule
+\end{tabularx}
+\caption{Mapping of the scenario to operating-system concepts.}
+\end{table}
+
+% ---------------------------------------------------------------- 3
+\section{System Design}
+\subsection{Processes}
+The coordinator creates all IPC objects, then forks the logger, the $D$ doctors
+and the $P$ ambulances (in that order). All workers are created with
+\code{fork()} and inherit the shared mapping and the pipe, so no \code{exec()}
+is needed. Each process closes the pipe end it does not use.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners,align=center,minimum height=1.0cm,minimum width=3.2cm,font=\small},
+  data/.style={box,fill=black!7},
+  >={Stealth[length=2.2mm]},
+  fk/.style={->,dashed},
+  io/.style={->,thick},
+  lbl/.style={font=\scriptsize,fill=white,inner sep=1.5pt}]
+\node[box] (main) at (0,3.4) {Coordinator (\code{main})\\1 process};
+\node[box] (amb) at (-5.6,1.4) {Ambulance $\times P$\\producers};
+\node[data] (shm) at (0,1.4) {Shared memory\\3 queues, $Q$ beds,\\semaphores, counters};
+\node[box] (doc) at (5.6,1.4) {Doctor $\times D$\\consumers};
+\node[box] (log) at (0,-1.1) {Logger\\1 process};
+\node[data] (file) at (0,-3.0) {\code{er\_log.txt}};
+\draw[fk] (main) -| node[lbl,pos=0.25] {fork} (amb);
+\draw[fk] (main) -| node[lbl,pos=0.25] {fork} (doc);
+\draw[fk] (main.west) -- (-7.8,3.4) |- node[lbl,pos=0.75] {fork} ([yshift=-2.5mm]log.west);
+\draw[io] (amb) -- node[lbl] {admit} (shm);
+\draw[io] (shm) -- node[lbl] {next patient} (doc);
+\draw[io,<->] (main) -- node[lbl] {create, pills, stats} (shm);
+\draw[io] (amb.south) |- node[lbl,pos=0.75] {pipe} ([yshift=2.5mm]log.west);
+\draw[io] (doc.south) |- node[lbl,pos=0.75] {pipe} (log.east);
+\draw[io] (log) -- node[lbl] {write} (file);
+\end{tikzpicture}
+\caption{Process and IPC architecture (dashed: who forks whom; solid: data flow).}
+\end{figure}
+
+\textbf{Shutdown.} The coordinator waits for all ambulances, sets
+\code{producers\_done} (used only by \code{nosync}), then inserts one
+\emph{poison pill} per doctor into the lowest-priority queue. A doctor that
+removes a pill exits. The coordinator waits for the doctors and then the logger,
+which sees end-of-file once every write end is closed. On \code{SIGINT},
+\code{SIGTERM} or \code{SIGHUP} the coordinator sends \code{SIGTERM} to its
+children, reaps them and removes the IPC objects. To notice such a signal while
+blocked on a semaphore, the coordinator alone uses \code{sem\_timedwait} with a
+200~ms period; the process still sleeps in the kernel, so this is not busy
+waiting.
+
+\subsection{IPC objects}
+\begin{table}[H]\centering\footnotesize
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{3.8cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{1.9cm}>{\raggedright\arraybackslash}p{3.1cm}>{\raggedright\arraybackslash}p{2.4cm}}
+\toprule
+Name & Mechanism & Created by & Used by & Removed by \\
+\midrule
+\code{/cse325\_g1\_er\_<pid>} & POSIX shared memory (\code{shm\_open}, \code{mmap}) & coordinator & coordinator, ambulances, doctors, logger (path only) & coordinator (\code{shm\_unlink}) \\
+\code{empty}, \code{full}, \code{mutex} & unnamed POSIX semaphores, \code{pshared=1} & coordinator & semaphore modes & coordinator (\code{sem\_destroy}) \\
+\code{mon.mutex}, \code{mon.next} & unnamed semaphores in \code{monitor\_t} & coordinator & monitor mode & coordinator \\
+\code{not\_full}, \code{not\_empty} & unnamed semaphores in \code{cond\_t} & coordinator & monitor mode & coordinator \\
+log pipe & one anonymous pipe & coordinator & write: ambulances, doctors; read: logger & kernel, when all ends close \\
+\bottomrule
+\end{tabularx}
+\caption{IPC objects. We create no System~V objects and no named semaphores.}
+\end{table}
+
+A log record (\code{log\_event\_t}) is a fixed-size structure. A
+\code{\_Static\_assert} checks at compile time that it is no larger than
+\code{PIPE\_BUF}, so each \code{write()} is atomic and records from different
+processes never interleave.
+
+\subsection{Shared-memory layout}
+Everything shared lives in one structure, \code{er\_shared\_t}, mapped before
+\code{fork()}.
+
+\begin{table}[H]\centering\footnotesize
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{5.4cm}>{\raggedright\arraybackslash}X}
+\toprule
+Fields (in order) & Content \\
+\midrule
+\code{cfg} & copy of all command-line options and the quota of each ambulance \\
+\code{empty, full, mutex} & the three semaphores of the semaphore solution \\
+\code{mon, not\_full, not\_empty} & the monitor and its two conditions \\
+\code{q[3][MAX\_BEDS]} & three circular queues of \code{patient\_t} (one per severity) \\
+\code{head[3], tail[3], cnt[3]} & queue indices and lengths \\
+\code{waiting} & patients in the room (all queues together), $0..Q$ \\
+\code{next\_qseq, last\_qseq[3]} & insertion sequence numbers for the FIFO check \\
+\code{producers\_done, t0\_ns} & end-of-arrivals flag and start time \\
+\code{amb[32], doc[32], coord\_sem\_ops} & one statistics slot per process (written only by its owner) \\
+\code{ntrack, seen[]} & one byte per doctor per patient id, for the exactly-once check \\
+\bottomrule
+\end{tabularx}
+\caption{Layout of the shared structure.}\label{tab:layout}
+\end{table}
+
+A \code{patient\_t} holds the unique id, severity, ambulance id, arrival
+timestamp (\code{CLOCK\_MONOTONIC}) and the queue sequence number. In
+\code{sem\_fifo} mode only \code{q[0]} is used.
+
+% ---------------------------------------------------------------- 4
+\section{Synchronization Design}
+The problem is the classic bounded-buffer (producer--consumer) problem, with a
+priority rule on the consumer side.
+
+Both solutions share the same queue helpers (\code{put\_q}, \code{take\_q},
+\code{best\_queue}, \code{remove\_best} in \code{waiting\_area.c}); only the
+synchronization around them differs. The program has four modes:
+\code{nosync} (no synchronization), \code{sem\_fifo} (semaphores, one FIFO
+queue, severity ignored), \code{sem} and \code{monitor}.
+
+In \code{nosync} the producer and consumer poll at most 20 times,
+100~$\mu$s apart, instead of blocking, and then continue anyway. We also placed
+\code{sched\_yield()} calls between the read and the write of the shared
+indices and counters. These widen the race windows so that the errors appear
+reliably; they do not create the errors.
+
+\subsection{Semaphore solution}\label{sec:sem}
+\begin{table}[H]\centering\small
+\begin{tabular}{lll}
+\toprule
+Semaphore & Initial value & Meaning \\
+\midrule
+\code{empty} & $Q$ & number of free beds \\
+\code{full} & 0 & number of waiting patients (all severities together) \\
+\code{mutex} & 1 & exclusive access to the queues and counters \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent
+\begin{minipage}[t]{0.48\linewidth}
+\small
+\begin{verbatim}
+admit(p):            // ambulance
+  wait(empty)
+  wait(mutex)
+    put(q[p.severity], p)
+  signal(mutex)
+  signal(full)
+\end{verbatim}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\linewidth}
+\small
+\begin{verbatim}
+next_patient():      // doctor
+  wait(full)
+  wait(mutex)
+    start = now()
+    p = first of sev 1, else 2, else 3
+  signal(mutex)
+  signal(empty)
+\end{verbatim}
+\end{minipage}
+
+\textbf{Why it is correct.}
+\begin{itemize}
+\item \textbf{S1, mutual exclusion:} every insert and remove, including all
+updates of \code{head}, \code{tail}, \code{cnt} and \code{waiting}, happens
+between \code{wait(mutex)} and \code{signal(mutex)}.
+\item \textbf{S2, condition synchronization:} \code{empty} reaches 0 exactly
+when no bed can be reserved, so an ambulance then sleeps; \code{full} is 0 when
+no unclaimed patient exists, so a doctor then sleeps. Nobody spins.
+\item \textbf{S3, exactly-once service:} each ambulance inserts a patient once.
+Each token of \code{full} allows exactly one removal, and removal advances
+\code{head} under the mutex, so two doctors cannot take the same record.
+\item \textbf{S4, priority order:} the queue is chosen inside the critical
+section by scanning severity 1, 2, 3, and each queue is a circular FIFO. The
+rule covers patients \emph{inside} the room; a critical patient still blocked at
+the door is not yet visible to the doctors.
+\item \textbf{S5, termination:} pills are inserted only after all ambulances have
+exited, behind every real patient. There is one per doctor, and the coordinator
+waits for every child before destroying the objects.
+\item \textbf{No deadlock:} every process takes its counting semaphore
+\emph{before} the mutex, and never blocks while holding the mutex, so there is
+no hold-and-wait cycle. Swapping the two waits would deadlock on a full room.
+Producers and consumers cannot all sleep at once, because the beds ($Q\ge1$) are
+always counted in \code{empty}, in \code{full}, or held by a process that is
+running and will pass them on.
+\item \textbf{Progress:} a process outside the critical section never prevents
+another from entering it.
+\item \textbf{Bounded waiting:} POSIX does not promise FIFO wake-up for
+semaphores, so there is no formal bound on how often a blocked process can be
+overtaken. All our finite runs completed. Among \emph{patients}, strict priority
+gives severity 3 no bound at all without aging (Section~\ref{sec:disc}).
+\end{itemize}
+
+\subsection{Monitor solution}
+Monitor \code{ERoom} consists of the queues and counters of
+Table~\ref{tab:layout}, the monitor lock \code{mon}, the conditions
+\code{not\_full} and \code{not\_empty}, and two procedures (named
+\code{mon\_admit} and \code{mon\_next} in the code).
+
+\noindent
+\begin{minipage}[t]{0.48\linewidth}
+\small
+\begin{verbatim}
+admit(p):
+  mon_enter()
+  while waiting == Q:
+    cond_wait(not_full)
+  put(q[p.severity], p)
+  cond_signal(not_empty)
+  mon_leave()
+\end{verbatim}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\linewidth}
+\small
+\begin{verbatim}
+next_patient():
+  mon_enter()
+  while waiting == 0:
+    cond_wait(not_empty)
+  start = now()
+  p = first of sev 1, else 2, else 3
+  cond_signal(not_full)
+  mon_leave()
+\end{verbatim}
+\end{minipage}
+
+Inside the procedures only \code{cond\_wait} and \code{cond\_signal} are used,
+and there is no early return that could skip \code{mon\_leave}.
+
+\textbf{\code{if} or \code{while}?} We wrote \code{while}. Our library has Hoare
+(signal-and-wait) semantics: the signalled process runs immediately and nobody
+can enter between the signal and its resumption, so \code{if} would also be
+correct. We kept \code{while} as a defensive measure; it costs one extra
+comparison, and the code stays correct even if the library were later changed to
+signal-and-continue. \code{cond\_timedwait} is not implemented because the
+scenario has no timeout.
+
+\textbf{Why it is correct.}
+\begin{itemize}
+\item \textbf{S1:} only one process can be active in the monitor. Control is
+passed by exactly one \code{post} at a time: to a signalled process, back to a
+signaller (\code{next}), or to a new entrant (\code{mutex}).
+\item \textbf{S2:} \code{cond\_wait} releases the monitor before sleeping, so the
+other side can enter and change the state. A signal cannot be lost: the waiter
+increases \code{count} while still inside, and a semaphore remembers a
+\code{post} that arrives before the \code{wait}.
+\item \textbf{S3--S5:} the same queue helpers, priority scan and pill protocol as
+the semaphore solution, now protected by the monitor.
+\item \textbf{No deadlock, progress:} inside the monitor a process can block only
+in \code{cond\_wait}, which releases the monitor, or in \code{cond\_signal},
+which has just woken the process that will release it. Producers wait only when
+\code{waiting == Q} and consumers only when \code{waiting == 0}; with $Q\ge1$
+both cannot be true.
+\item \textbf{Bounded waiting:} suspended signallers go before new entrants. The
+order within \code{mutex} and each condition is that of the underlying
+semaphore, so the caveat of Section~\ref{sec:sem} applies here too.
+\end{itemize}
+
+\subsection{Monitor library}
+\code{include/monitor.h} and \code{src/monitor.c} follow the construction of
+Silberschatz Section~6.7~\cite{silber}. A \code{monitor\_t} holds \code{mutex}
+(initially 1), \code{next} (initially 0) and \code{next\_count}; a \code{cond\_t}
+holds a semaphore (initially 0) and \code{count}. All of them live in shared
+memory and are initialised once, before \code{fork()}, with \code{pshared=1}.
+
+\noindent
+\begin{minipage}[t]{0.48\linewidth}
+\small
+\begin{verbatim}
+mon_enter:  wait(mutex)
+
+mon_leave:  if next_count > 0:
+              signal(next)
+            else signal(mutex)
+\end{verbatim}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\linewidth}
+\small
+\begin{verbatim}
+cond_wait(c):   c.count++
+  if next_count > 0: signal(next)
+  else signal(mutex)
+  wait(c.sem);  c.count--
+
+cond_signal(c): if c.count > 0:
+  next_count++; signal(c.sem)
+  wait(next);   next_count--
+\end{verbatim}
+\end{minipage}
+
+Semaphore calls go through the wrappers \code{sem\_P} and \code{sem\_V}, which
+retry after an interrupted call and count the operations for experiment E5.
+
+% ---------------------------------------------------------------- 5
+\section{Correctness Testing}
+\subsection{The invariant checks}
+\begin{table}[H]\centering\footnotesize
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{2.1cm}>{\raggedright\arraybackslash}Xccc}
+\toprule
+CHECK & How it is computed & \code{nosync} & \code{sem\_fifo} & \code{sem}, \code{monitor} \\
+\midrule
+\code{conservation} & sum of the doctors' treated counters equals sum of the ambulances' generated counters & FAIL & PASS & PASS \\
+\code{exactly\_once} & each doctor marks \code{seen[id]}; after all exit, an id with total 0 is lost, above 1 duplicated, never generated unknown & FAIL & PASS & PASS \\
+\code{capacity} & after every insert and remove, count the cases with \code{waiting} outside $0..Q$ & FAIL & PASS & PASS \\
+\code{priority} & at removal, count non-empty higher-priority queues; sequence numbers in each queue must increase (\code{sem\_fifo}: FIFO only) & FAIL & PASS & PASS \\
+\code{log} & number of lines in the log equals $2\times$ patients generated & FAIL & PASS & PASS \\
+\bottomrule
+\end{tabularx}
+\caption{CHECK lines and results in the recorded experiment runs.}
+\end{table}
+
+All five checks failed in each of the 15 recorded \code{nosync} runs of E1. Every
+recorded run of \code{sem\_fifo}, \code{sem} and \code{monitor} in E1--E5 and
+the bonus experiment passed all five (zero violations). The CSV column
+\code{violations} adds up all failed items: capacity, priority and FIFO errors,
+invalid reads, lost, duplicated and unknown ids, and one for a wrong log.
+
+One limit of the \code{priority} check: it reads the same queue counters that
+the selection uses, so in the correct modes it confirms the bookkeeping rather
+than acting as an independent oracle.
+
+\subsection{Additional tests}\label{sec:extra}
+On the submitted commit we also ran: \code{sem} and \code{monitor} with seeds
+1--10 (20 runs, all PASS); a stress case with 32 ambulances, 32 doctors, one bed
+and zero gap and treatment time in \code{sem\_fifo}, \code{sem} and
+\code{monitor} (16\,000 patients each, all PASS); and \code{SIGINT} during a
+long monitor run, after which no process and no shared-memory object remained.
+
+\subsection{Screenshots}
+\screenshot{1}{shot1_build.png}{\code{make clean \&\& make}: the gcc commands, with no warnings.}
+\screenshot{2}{shot2_test.png}{\code{make test}: the CHECK lines of the correct modes, with and without aging.}
+\screenshot{3}{shot3_nosync.png}{\code{make nosync} with 4 ambulances and 4 doctors: the failing CHECK lines and their details.}
+\screenshot{4}{shot4_sem.png}{Short \code{--verbose} run in \code{sem} mode: first events and final summary.}
+\screenshot{5}{shot5_monitor.png}{The same run in \code{monitor} mode. A
+\emph{treat} line can appear before its \emph{admit} line: the ambulance prints
+only after \code{admit} returns, and its signal first suspends it until the
+woken doctor leaves the monitor.}
+\screenshot{7}{shot7_cleanup.png}{Right after a run, \code{ls /dev/shm} prints
+nothing and \code{ipcs} lists no objects.}
+
+% ---------------------------------------------------------------- 6
+\section{Experimental Setup}
+\begin{table}[H]\centering\small
+\begin{tabular}{ll}
+\toprule
+Item & Value \\
+\midrule
+CPU & AMD Ryzen 7 5700U, 16 logical processors (\code{nproc}) \\
+RAM & 3.6 GiB visible to the virtual machine \\
+OS / kernel & Ubuntu 22.04.5 LTS on WSL2, kernel 5.15.167.4-microsoft-standard-WSL2 \\
+Compiler & gcc 11.4.0, \code{-std=c11 -Wall -Wextra -O0 -g -D\_DEFAULT\_SOURCE} \\
+Date of runs & 29 November 2026 \\
+Defaults & $P{=}3$, $D{=}2$, $Q{=}8$, 300 patients per ambulance, mix 20/30/50\,\% \\
+ & gap 0--3 ms, treatment 2/4/6 ms for severity 1/2/3 \\
+Repetitions & 5 per configuration, seeds 326--330; \code{--verbose} off \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Measurement.} All times use \code{clock\_gettime(CLOCK\_MONOTONIC)}.
+\emph{Elapsed} runs from just before the doctors and ambulances are forked until
+the last doctor has exited. \emph{Waiting time} is doctor start minus arrival;
+arrival is stamped before \code{admit}, so time blocked at the door is included.
+\emph{Ambulances blocked} is the total time all ambulances spend inside
+\code{admit}. \emph{Throughput} is patients treated divided by elapsed time;
+\emph{doctor utilisation} is total busy time divided by $D\times$ elapsed.
+\emph{Semaphore operations} counts every successful \code{sem\_wait} and
+\code{sem\_post} (including those for the pills) per treated patient.
+
+Run $r$ uses seed $325+r$ in every mode and configuration, so modes are compared
+on the same random workload, and the min--max range includes the variation
+between the five workloads. In all tables the large number is the median and the
+small one is the min--max range.
+
+% ---------------------------------------------------------------- 7
+\section{Results}
+\screenshot{6}{shot6_experiments.png}{\code{scripts/run\_experiments.sh} and the
+first lines of \code{results/E1.csv}. This capture is from a later run in a fresh
+clone; the tables use the CSV files committed on 29 November.}
+
+\subsection{E1 --- Why synchronization?}
+\begin{table}[H]\centering\footnotesize\setlength{\tabcolsep}{5pt}
+\input{tables/E1}
+\caption{E1: \code{nosync} against \code{sem}, $P=D$, 300 patients per ambulance.}
+\end{table}
+Without synchronization a median of 8, 29 and 93 patients were lost at
+$P{=}D{=}1,2,4$ (2.7\%, 4.8\% and 7.8\%), and up to 11 were treated twice at
+$P{=}D{=}4$. Even one producer and one consumer lose patients. \code{sem} lost
+and duplicated none; its median elapsed time was 1.48--1.51~s against
+1.34--1.44~s for \code{nosync}.
+
+\subsection{E2 --- Size of the waiting area}
+\begin{table}[H]\centering\footnotesize
+\input{tables/E2}
+\caption{E2: waiting area size, default load. ``Amb.\ blocked'' is summed over the 3 ambulances.}
+\end{table}
+Throughput stayed at 394--405 patients/s (\code{sem}) and 385--390
+(\code{monitor}) for every $Q$. From $Q{=}1$ to $Q{=}32$ the total blocked time
+fell only from 5045 to 4758~ms (\code{sem}), while the average wait rose from
+7.9 to 81.8~ms. Adding beds stops helping throughput already at $Q{=}1$.
+
+\subsection{E3 --- Number of doctors}
+\begin{table}[H]\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\input{tables/E3}
+\caption{E3: \code{sem} mode, fixed load of 900 patients, $Q=8$.}
+\end{table}
+The median critical maximum wait fell from 27.3~ms with one doctor to 17.3,
+11.9, 7.8 and 5.0~ms with 2, 3, 4 and 6 doctors. \textbf{Four doctors} is the
+smallest tested number that kept it under 10~ms in all five runs (range
+7.10--8.90~ms). Doctors stayed at least 97\% busy even with six.
+
+\subsection{E4 --- FIFO against priority under load}
+\begin{table}[H]\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\input{tables/E4}
+\caption{E4: waiting time per severity at three arrival gaps.}
+\end{table}
+At gap 3~ms, priority cut the average critical wait from 25.18~ms
+(\code{sem\_fifo}) to 8.25~ms (\code{sem}), 67\% less, and raised the minor
+average from 24.92 to 42.45~ms. At gap 0 the minor maximum was 67.9~ms
+(\code{sem}) and 74.8~ms (\code{monitor}) against 41.1~ms under FIFO; all 900
+patients were still treated.
+
+\subsection{E5 --- Semaphores against monitor}
+\begin{table}[H]\centering\footnotesize
+\input{tables/E5}
+\caption{E5: \emph{default}; \emph{heavy} = $Q{=}1$, gap 0; \emph{stress} = heavy
+with zero treatment time and 3000 patients per ambulance.}
+\end{table}
+\begin{table}[H]\centering\small
+\begin{tabular}{lr}
+\toprule
+Synchronization part (non-blank lines) & Lines \\
+\midrule
+Semaphore solution: \code{sem\_admit} + \code{sem\_next} & 19 \\
+Monitor procedures: \code{mon\_admit} + \code{mon\_next} & 21 \\
+Monitor library: \code{src/monitor.c} & 51 \\
+\bottomrule
+\end{tabular}
+\caption{E5: lines of code. Shared queue helpers are not counted.}
+\end{table}
+\code{monitor} had 4.3\% lower throughput than \code{sem} at default load (382.3
+against 399.6 patients/s; the ranges do not overlap) and 4.5\% lower in the
+heavy case, where the ranges do overlap; \code{sem} was 3.2
+times faster under
+stress (11\,860 against 3\,760). At E2's smallest room ($Q{=}1$, default gap)
+the difference was 5\% (404.2 against 384.8). Both used about 8 semaphore
+operations per patient.
+
+\subsection{Bonus --- Aging (\code{--aging-ms=20})}
+A minor patient who has waited more than 20~ms since arrival is moved to the
+tail of the urgent queue. The check is made by the doctor, inside the critical
+section, just before choosing a patient.
+Aging deliberately relaxes S4: a promoted minor patient can be treated before an
+urgent patient who is behind it in the urgent queue. The \code{priority} check
+still passes because it tests the order of the queues, not the original severity.
+\begin{table}[H]\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\input{tables/E4_aging}
+\caption{E4 repeated with aging. Rows keep the \emph{original} severity of each patient.}
+\end{table}
+The median minor maximum fell from 65.7--74.8~ms without aging to
+46.5--55.4~ms, and no recorded run exceeded 57.6~ms. Critical patients paid almost
+nothing (\code{sem} average 10.13 to 10.34~ms at gap 0). The cost fell on urgent
+patients, whose average rose from 8.2--10.3~ms to 21.3--26.1~ms. The median number of
+patients promoted per run was 442--457.
+
+% ---------------------------------------------------------------- 8
+\section{Discussion}\label{sec:disc}
+\subsection{Answers to the experiment questions}
+\textbf{E1: what is lost, and what does correctness cost?} Up to a median of 93
+of 1200 patients are lost and 8 treated twice. The losses come from unprotected
+read--modify--write sequences on \code{tail}, \code{head}, \code{cnt} and
+\code{waiting}. The price of correctness is small here: at $P{=}D{=}4$ \code{sem}
+had about 4\% lower throughput than \code{nosync} (796.7 against 831.2), and at
+$P{=}D{=}2$ it was not slower at all. The \code{nosync} figures describe a run
+that did less work and did it wrongly, so they are not a fair speed target.
+
+\textbf{E2: when do beds stop helping?} At once, because the doctors are the
+bottleneck. Each ambulance sleeps 1.5~ms on average between patients, so three
+of them could offer at most about $3/1.5\,\mathrm{ms}=2000$ patients/s. The mean
+treatment time is $0.2\cdot2+0.3\cdot4+0.5\cdot6=4.6$~ms, so two doctors can
+serve at most about $2/4.6\,\mathrm{ms}=435$ patients/s; we measured about 400.
+Production is more than four times faster than consumption, so the room is
+nearly always full and a larger room only holds a longer queue. Beds would
+smooth bursts only if the average arrival rate were below the service rate.
+
+\textbf{E3: how many doctors?} Four on our machine, for this load and $Q{=}8$.
+
+\textbf{E4: does priority help, and is it starvation?} Priority clearly helps
+critical patients. It does not reduce average waiting overall; it moves waiting
+from severities 1 and 2 to severity 3. At gap 0 we observed
+\emph{postponement, not starvation}: every minor patient was treated and the
+worst wait was under 81~ms. Two properties of our runs prevent starvation in
+practice: the workload is finite, and an ambulance cannot produce its next
+patient until the current one is admitted, so waiting minor patients occupy beds
+and slow the arrival of higher priorities. This is not a guarantee. With a
+continuous supply of critical and urgent patients faster than the doctors, a
+minor patient could wait without limit.
+
+The gap itself had little effect, since the system was overloaded at all three
+values.
+
+\textbf{E5: which is faster, and where does the cost come from?} The semaphore
+version. The cost is not mainly the \emph{number} of operations. In \code{sem}
+every patient needs 4 operations to be admitted and 4 to be taken:
+$8$ per patient, or $(900+2)\cdot8/900=8.02$ with the two pills, exactly as
+measured. In \code{monitor} each procedure needs \code{mon\_enter} and
+\code{mon\_leave} (4 per patient), and each \code{cond\_signal} that finds a
+waiter adds 4 more (two in \code{cond\_wait}, two in \code{cond\_signal}). The
+measured 7.97 therefore corresponds to about one hand-over per patient. What
+differs is the \emph{kind} of operation: in a hand-over the signaller sleeps on
+\code{next} until the woken process has run and released the monitor, so the
+monitor stays occupied across a process switch, whereas \code{sem\_post} never
+blocks and our semaphore solution releases the mutex before posting. We infer
+that these forced switches cause the gap; we did not count context switches. It
+matters little when treatment time dominates (4\%) and a lot when
+synchronization is the only work (3.2 times).
+
+\subsection{Trade-offs between the two solutions}
+The semaphore solution is shorter (19 lines against 21 plus a 51-line library)
+and faster. Its correctness depends on details that the compiler cannot check:
+the order of the two waits and a matching \code{signal} on every path. The
+monitor was more work to build, because the library had to be right first. Once
+it was, the procedures were easier to argue about: mutual exclusion holds for
+the whole procedure and each wait is next to the condition it stands for.
+
+\subsection{What surprised us}
+First, a larger waiting room made average waiting much \emph{worse} without
+adding throughput. Second, the critical average stayed near 8~ms for every $Q$.
+Third, the monitor, although slower, gave a lower median \emph{maximum} critical
+wait: 12.7 against 18.9~ms at default load, and 12.8--14.0 against
+18.0--22.6~ms across E4. Our likely explanation, which we did not test, is that
+a Hoare hand-over gives a freed bed directly to the ambulance that was already
+waiting, whereas with plain semaphores a newly arriving ambulance may take the
+\code{empty} token before the woken one runs, leaving a critical patient at the
+door longer.
+
+\subsection{Limits of our measurements}
+The runs were made inside WSL2, a virtual machine, with 3.6~GiB of RAM.
+\code{nanosleep} can only overshoot, so real gaps and treatments are somewhat
+longer than requested. The code is compiled with \code{-O0}. Runs are short
+(about 0.7--4.7~s) and there are only five of them, so maximum values in
+particular are noisy, and differences of a few percent in throughput should not
+be over-interpreted. Process placement on the 16 logical processors was not
+controlled. Arrivals are closed-loop, as explained under E4, which differs from
+a real city where ambulances keep coming.
+
+\subsection{Which mode would we deploy?}
+The \textbf{monitor with aging}. In a real emergency room treatment takes
+minutes, so a synchronization cost of well under a millisecond per patient is
+irrelevant. What matters is the worst wait of a critical patient, where the
+monitor did better (12.6--13.6~ms maximum with aging against 16.0--21.7~ms for
+\code{sem}), and a rule that stops minor patients from being postponed
+indefinitely. Beds should not be the first investment: more doctors reduced
+every waiting time, more beds did not. A real system should also let a critical
+patient at the door bypass a full room, which our model does not do.
+
+% ---------------------------------------------------------------- 9
+\section{Conclusion}
+We implemented emergency room triage as a priority bounded buffer between
+independent Linux processes, once with three semaphores and once with a monitor
+built from semaphores. The unsynchronized baseline lost and duplicated patients;
+both solutions passed every invariant in all recorded runs and left no IPC
+object behind. Under our load the doctors are the bottleneck: four kept critical
+waits under 10~ms, while extra beds only lengthened the queue. Priority helps
+critical patients at the expense of minor ones, aging limits that expense, and
+the monitor trades some speed for a simpler correctness argument.
+
+% ----------------------------------------------------------------
+\section*{Individual Contributions}
+\begin{table}[H]\centering\footnotesize
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{2.6cm}p{2.3cm}>{\raggedright\arraybackslash}Xcp{2.2cm}}
+\toprule
+Member & ID & Parts of the code and report & \% & Signature \\
+\midrule
+\nameA & \idA & \code{Makefile}, \code{README.md}, headers, \code{ipc.c}, \code{monitor.c}, clean-up, result files, merging. Report: \repA & \pctA & \\[16pt]
+\nameB & \idB & \code{waiting\_area.c} (\code{nosync}, semaphore and monitor modes). Report: \repB & \pctB & \\[16pt]
+\nameC & \idC & \code{ambulance.c}, \code{doctor.c}, \code{logger.c}, \code{stats.c}. Report: \repC & \pctC & \\[16pt]
+\nameD & \idD & \code{main.c} (coordinator, pills, clean-up), \code{run\_experiments.sh}. Report: \repD & \pctD & \\[16pt]
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section*{Changes since code submission}
+None. The code, the result files and this report refer to tag
+\code{v1.0-submission} (commit \code{a8a1bb5}). After that tag only the
+\code{report/} folder was added.
+
+\begin{thebibliography}{9}
+\bibitem{silber} A. Silberschatz, P. B. Galvin, and G. Gagne, \emph{Operating
+System Concepts}, 10th ed. Hoboken, NJ, USA: Wiley, 2018, ch. 3, 6--8.
+\bibitem{kerrisk} M. Kerrisk, \emph{The Linux Programming Interface}. San
+Francisco, CA, USA: No Starch Press, 2010, ch. 44--55.
+\bibitem{downey} A. B. Downey, \emph{The Little Book of Semaphores}, 2nd ed.
+Green Tea Press, 2016.
+\bibitem{manual} M. R. A. Rashid, ``CSE325 Group Project 1: Emergency Room
+Triage,'' project manual, East West University, Dhaka, Fall 2026.
+\bibitem{lab} ``CSE325 IPC Lab Manual, Parts 1--3,'' course material, East West
+University, Dhaka.
+\end{thebibliography}
+
+% ---------------------------------------------------------------- Appendix
+\appendix
+\section{How to build and run}
+Requires Linux or WSL2 with gcc and make.
+\small
+\begin{verbatim}
+git clone https://github.com/Sadman-11/CSE325-G1-er_triage
+cd CSE325-G1-er_triage
+git checkout v1.0-submission
+make                # build, zero warnings
+make test           # every correct mode, CHECK lines only
+make nosync         # baseline: CHECK ... FAIL
+make clean
+\end{verbatim}
+\normalsize
+All results in this report were produced by one command, which writes
+\code{results/*.csv}, \code{E5\_loc.txt} and \code{machine.txt} (it overwrites
+the existing files):
+\small
+\begin{verbatim}
+scripts/run_experiments.sh          # 5 repeats of E1-E5 and the bonus
+\end{verbatim}
+\normalsize
+For repeat $r=1..5$ it calls \code{./bin/er\_triage --seed=\$((325+r))} with
+CSV label options and the following arguments:
+\small
+\begin{verbatim}
+E1     --mode={nosync,sem} --ambulances=N --doctors=N          N in 1 2 4
+E2     --mode={sem,monitor} --beds=Q                  Q in 1 2 4 8 16 32
+E3     --mode=sem --doctors=D                           D in 1 2 3 4 6
+E4     --mode={sem_fifo,sem,monitor} --gap-ms=G                G in 0 1 3
+E5     --mode={sem_fifo,sem,monitor}                            default
+       ... --beds=1 --gap-ms=0                                    heavy
+       ... --beds=1 --gap-ms=0 --treat-ms=0,0,0 --patients=3000  stress
+Bonus  --mode={sem,monitor} --gap-ms=G --aging-ms=20           G in 0 1 3
+\end{verbatim}
+\normalsize
+The additional tests of Section~\ref{sec:extra}:
+\small
+\begin{verbatim}
+./bin/er_triage --mode={sem,monitor} --seed=S                  S in 1..10
+./bin/er_triage --mode=M --ambulances=32 --doctors=32 --beds=1 \
+    --gap-ms=0 --treat-ms=0,0,0 --patients=500    M in sem_fifo sem monitor
+./bin/er_triage --mode=monitor --patients=100000 &
+sleep 1; kill -INT $!; wait; ls /dev/shm
+\end{verbatim}
+\normalsize
+The tables are generated from the CSV files by
+\code{python3 report/make\_tables.py}.
+
+\section{Commit history}
+\screenshot{8}{shot8_history.png}{Commit history with commits by every member and the two tags.}
+
+\end{document}
